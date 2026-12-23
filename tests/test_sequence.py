@@ -335,5 +335,139 @@ class SequenceTests(unittest.TestCase):
             self.assertEqual(code2, 2)
 
 
+class UxAndRegressionTests(unittest.TestCase):
+    def test_help_epilog_includes_copy_paste_examples(self):
+        for argv in (["--help"], ["scan", "--help"]):
+            with self.subTest(argv=argv):
+                out = StringIO()
+                with patch("sys.stdout", out), self.assertRaises(SystemExit) as ctx:
+                    main(argv)
+                self.assertEqual(ctx.exception.code, 0)
+                text = out.getvalue()
+                self.assertIn("--start 1001 --end 1120", text)
+                self.assertIn("--decode --check-duplicates", text)
+                self.assertIn("--report timeline.html", text)
+                self.assertIn("--json", text)
+
+    def test_missing_dir_and_file_path_errors_are_actionable(self):
+        with fixture_dir() as root:
+            missing = root / "does_not_exist"
+            err = StringIO()
+            with patch("sys.stderr", err):
+                self.assertEqual(main(["scan", str(missing)]), 2)
+            self.assertIn("directory not found", err.getvalue())
+            self.assertNotIn("Traceback", err.getvalue())
+
+            file_path = root / "single.png"
+            file_path.write_bytes(make_png(8, 8, (1, 2, 3)))
+            err2 = StringIO()
+            with patch("sys.stderr", err2):
+                self.assertEqual(main(["scan", str(file_path)]), 2)
+            self.assertIn("not a directory", err2.getvalue())
+
+            # JSON error output stays pure JSON on stdout
+            out_json = StringIO()
+            with patch("sys.stdout", out_json):
+                self.assertEqual(main(["scan", str(missing), "--json"]), 2)
+            payload = json.loads(out_json.getvalue())
+            self.assertIn("directory not found", payload["error"])
+
+    def test_empty_and_unnumbered_folders_show_next_steps(self):
+        with fixture_dir() as root:
+            out = StringIO()
+            with patch("sys.stdout", out):
+                self.assertEqual(main(["scan", str(root), "--no-color"]), 0)
+            self.assertIn("NEXT STEPS", out.getvalue())
+            self.assertIn("Supported extensions:", out.getvalue())
+
+            (root / "hero.png").write_bytes(make_png(8, 8, (10, 20, 30)))
+            out2 = StringIO()
+            with patch("sys.stdout", out2):
+                self.assertEqual(main(["scan", str(root), "--no-color"]), 0)
+            self.assertIn("hero.png", out2.getvalue())
+            self.assertIn("without trailing frame numbers", out2.getvalue())
+
+    def test_next_steps_lists_copy_paste_missing_and_corrupt_ranges(self):
+        with fixture_dir() as root:
+            good = make_png(16, 16, (20, 30, 40), seed=1)
+            for num in (1001, 1002, 1003, 1008, 1018, 1020):
+                (root / f"shot_{num}.png").write_bytes(good)
+            (root / "shot_1009.png").write_bytes(good[:-8])
+            out = StringIO()
+            with patch("sys.stdout", out):
+                self.assertEqual(main(["scan", str(root), "--start", "1001", "--end", "1020", "--no-color"]), 1)
+            text = out.getvalue()
+            self.assertIn("Re-render missing frames (shot_): 1004-1007, 1010-1017, 1019", text)
+            self.assertIn("Re-render corrupt/zero-byte frames (shot_): 1009", text)
+
+    def test_pillow_missing_warning_and_honest_flag(self):
+        with fixture_dir() as root:
+            (root / "ok_0001.png").write_bytes(make_png(16, 16, (10, 20, 30)))
+            out, err = StringIO(), StringIO()
+            with (
+                patch("importlib.util.find_spec", return_value=None),
+                patch("render_sequence_check.inspect_image._decode_with_pillow", side_effect=lambda p, info, s: info),
+                patch("sys.stdout", out),
+                patch("sys.stderr", err),
+            ):
+                code = main(["scan", str(root), "--decode", "--no-color"])
+            self.assertEqual(code, 0)
+            self.assertIn("render-sequence-check[full]", err.getvalue())
+            self.assertIn("pip install pillow", err.getvalue())
+            self.assertIn("Pixel decode skipped: Pillow is not installed", out.getvalue())
+
+            out_json, err_json = StringIO(), StringIO()
+            with (
+                patch("importlib.util.find_spec", return_value=None),
+                patch("render_sequence_check.inspect_image._decode_with_pillow", side_effect=lambda p, info, s: info),
+                patch("sys.stdout", out_json),
+                patch("sys.stderr", err_json),
+            ):
+                code_json = main(["scan", str(root), "--decode", "--json"])
+            self.assertEqual(code_json, 0)
+            payload = json.loads(out_json.getvalue())
+            self.assertTrue(payload["decode_requested"])
+            self.assertFalse(payload["full_decode"])
+
+    def test_appledouble_skipped_and_nfc_normalized(self):
+        import unicodedata
+
+        with fixture_dir() as root:
+            nfc = unicodedata.normalize("NFC", "café_")
+            nfd = unicodedata.normalize("NFD", "café_")
+            (root / f"{nfc}0001.png").write_bytes(make_png(16, 16, (10, 20, 30), seed=1))
+            (root / f"{nfd}0002.png").write_bytes(make_png(16, 16, (10, 20, 30), seed=2))
+            (root / "._café_0001.png").write_bytes(b"appledouble junk")
+            res = scan_directory(root)
+            self.assertEqual(res["sequence_count"], 1)
+            self.assertEqual(res["sequences"][0]["observed_count"], 2)
+            self.assertEqual(res["error_count"], 0)
+
+    def test_unsupported_ext_warns_without_polluting_json(self):
+        with fixture_dir() as root:
+            (root / "ok_0001.png").write_bytes(make_png(16, 16, (10, 20, 30)))
+            out, err = StringIO(), StringIO()
+            with patch("sys.stdout", out), patch("sys.stderr", err):
+                code = main(["scan", str(root), "--ext", "png,tga", "--json"])
+            self.assertEqual(code, 0)
+            self.assertIn(".tga", err.getvalue())
+            payload = json.loads(out.getvalue())
+            self.assertEqual(payload["sequence_count"], 1)
+
+    def test_report_dir_path_error_and_direct_module_imports(self):
+        with fixture_dir() as root:
+            (root / "ok_0001.png").write_bytes(make_png(16, 16, (10, 20, 30)))
+            err = StringIO()
+            with patch("sys.stderr", err):
+                self.assertEqual(main(["scan", str(root), "--report", str(root)]), 2)
+            self.assertIn("is a directory", err.getvalue())
+
+        from render_sequence_check import hdr_headers, raster_headers
+
+        self.assertIs(hdr_headers._inspect_exr, _inspect_exr)
+        self.assertIs(hdr_headers._inspect_tiff, _inspect_tiff)
+        self.assertTrue(callable(raster_headers._inspect_png))
+
+
 if __name__ == "__main__":
     unittest.main()

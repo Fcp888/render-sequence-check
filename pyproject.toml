@@ -13,6 +13,9 @@ license-files = ["LICENSE"]
 authors = [{name = "Fcp888"}]
 keywords = ["blender", "vfx", "render", "image-sequence", "qa", "png", "pipeline"]
 
+[project.optional-dependencies]
+full = ["Pillow>=10"]
+
 [project.scripts]
 render-sequence-check = "render_sequence_check.cli:main"
 

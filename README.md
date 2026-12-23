@@ -18,6 +18,8 @@
 
 ```sh
 python -m pip install .
+# Optional: enable pixel-level --decode for PNG/JPEG/TIFF/WebP/BMP
+python -m pip install ".[full]"
 render-sequence-check demo ./demo-seq
 render-sequence-check scan ./demo-seq --start 1 --end 60 --report timeline.html
 render-sequence-check scan ./renders --ext exr,tif,tiff --report renders.html
@@ -44,6 +46,8 @@ Exit codes: `0` = healthy sequence, `1` = defects/warnings found (ready for rend
 
 ```powershell
 python -m pip install .
+# 可选：为 PNG/JPEG/TIFF/WebP/BMP 启用像素级 --decode 检查
+python -m pip install ".[full]"
 render-sequence-check demo .\demo-seq
 render-sequence-check scan .\demo-seq --start 1 --end 60 --report timeline.html
 render-sequence-check scan .\renders --ext exr,tif,tiff --report renders.html
@@ -56,6 +60,22 @@ render-sequence-check scan .\renders --ext exr,tif,tiff --report renders.html
 - **一致性与卡帧检查**：识别零字节、重复帧号、分辨率不一致、通道/Alpha 不一致（如 `RGBA` 混入 `RGB`）、补零位数不统一、体积异常偏小（中位数 10% 以下），以及可选 `--check-duplicates` SHA-256 相邻重复帧检测。
 - **离线时间轴报告** 用纯 CSS 同步筛选序列、帧网格和问题明细。`Errors` 包含缺帧，`Missing frames` 单独显示缺帧，`Warnings` 也会显示同时存在错误的警告帧。`All frames` 恢复全部帧，顶部统计始终显示全量结果。单文件 HTML 无脚本、无外链，保留严格 CSP（`default-src 'none'`）和 HTML 转义。
 - **退出码** 为 `0` 时表示健康，`1` 表示检出异常，`2` 表示参数或读取错误。
+
+## Module Layout / 目录结构
+
+```text
+src/render_sequence_check/
+├── __init__.py        # Package version
+├── __main__.py        # `python -m render_sequence_check` entrypoint
+├── cli.py             # Argparse CLI, examples, UTF-8 stdout, exit codes
+├── sequence.py        # Frame pattern discovery (AppleDouble/NFC) & scan entrypoint
+├── analysis.py        # Missing-range, size/mode/padding/duplicate/stuck-frame checks
+├── inspect_image.py   # ImageInfo model, format dispatch & optional Pillow decode
+├── hdr_headers.py     # mmap-friendly OpenEXR & TIFF/BigTIFF binary header parsers
+├── raster_headers.py  # Pure-stdlib PNG, JPEG, WebP & BMP structural parsers
+├── report.py          # Terminal report (with copy-paste next steps) & offline HTML
+└── demo.py            # Synthetic defective PNG sequence generator
+```
 
 ## Development / 测试
 

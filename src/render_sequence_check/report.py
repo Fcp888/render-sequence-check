@@ -5,6 +5,66 @@ from __future__ import annotations
 from collections import defaultdict
 from html import escape
 
+from .analysis import compress_ranges
+from .inspect_image import SUPPORTED_EXTENSIONS
+
+
+def _finding_location(finding: dict, fallback: str) -> str:
+    return finding["path"] or (f"frame {finding['frame']}" if finding["frame"] is not None else fallback)
+
+
+def _next_steps_lines(result: dict) -> list[str]:
+    lines = ["", "NEXT STEPS"]
+    if not result["sequences"]:
+        unnumbered = result.get("unnumbered_files") or []
+        if unnumbered:
+            sample = ", ".join(unnumbered[:5])
+            extra = f" (+{len(unnumbered) - 5} more)" if len(unnumbered) > 5 else ""
+            lines.append(
+                f"  Found {len(unnumbered)} matching image file(s) without trailing frame numbers: {sample}{extra}"
+            )
+            lines.append("  Rename frames with a numeric suffix (e.g. shot_0001.png) and scan again.")
+        else:
+            supported = ", ".join(sorted(SUPPORTED_EXTENSIONS))
+            lines.append("  Check the folder path and make sure files end with frame numbers (e.g. shot_0001.png).")
+            lines.append(f"  Supported extensions: {supported}")
+            lines.append("  Try a sample sequence: render-sequence-check demo ./demo-seq")
+        return lines
+
+    action_taken = False
+    for seq in result["sequences"]:
+        label = seq["prefix"] or "<digits>"
+        if seq["missing_ranges"]:
+            action_taken = True
+            lines.append(f"  Re-render missing frames ({label}): {', '.join(seq['missing_ranges'])}")
+        bad_frames = [
+            f["frame"]
+            for f in seq["findings"]
+            if f["code"] in {"corrupt", "zero_byte"} and f["frame"] is not None
+        ]
+        if bad_frames:
+            action_taken = True
+            lines.append(f"  Re-render corrupt/zero-byte frames ({label}): {', '.join(compress_ranges(bad_frames))}")
+
+    if result["warning_count"] > 0:
+        action_taken = True
+        lines.append("  Review warnings above (size/mode/padding/duplicate/tiny/stuck frames) before compositing.")
+
+    if not action_taken:
+        lines.append("  Ready to composite: no missing, corrupt, or mismatched frames found.")
+
+    if result.get("decode_requested") and not result.get("full_decode"):
+        lines.append("  Pixel decode skipped: Pillow is not installed (header checks only).")
+        lines.append('  Install with: pip install "render-sequence-check[full]"  (or: pip install pillow)')
+    elif result.get("full_decode") and any(
+        fi["fmt"] == "exr"
+        for seq in result["sequences"]
+        for fr in seq["frames"]
+        for fi in fr["files"]
+    ):
+        lines.append("  Note: OpenEXR frames are always checked at header level only.")
+    return lines
+
 
 def terminal(result: dict, color: bool = False) -> str:
     def paint(code: str, text: str) -> str:
@@ -17,6 +77,7 @@ def terminal(result: dict, color: bool = False) -> str:
     ]
     if not result["sequences"]:
         lines.append("No numbered image sequences found.")
+        lines.extend(_next_steps_lines(result))
         return "\n".join(lines)
 
     for seq in result["sequences"]:
@@ -32,8 +93,10 @@ def terminal(result: dict, color: bool = False) -> str:
         for finding in seq["findings"]:
             sev = finding["severity"].upper()
             tag = paint("91" if sev == "ERROR" else "93", f"{sev:<5}")
-            where = finding["path"] or (f"frame {finding['frame']}" if finding["frame"] is not None else "-")
+            where = _finding_location(finding, "-")
             lines.append(f"  {tag}  {finding['code']:<18}  {where:<20}  {finding['detail']}")
+
+    lines.extend(_next_steps_lines(result))
     return "\n".join(lines)
 
 
@@ -58,7 +121,7 @@ def html_report(result: dict) -> str:
                 tags.add("missing")
             matches[finding["frame"]].update(tags)
             categories.update(tags)
-            where = finding["path"] or (f"frame {finding['frame']}" if finding["frame"] is not None else "sequence")
+            where = _finding_location(finding, "sequence")
             rows.append(
                 f'<tr {match_attr(tags)}><td><span class="badge {e(sev)}">{e(sev.upper())}</span></td>'
                 f'<td><code>{e(finding["code"])}</code></td>'
@@ -128,7 +191,7 @@ def html_report(result: dict) -> str:
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Render Sequence Check · QA Report</title>
 <style>
-:root{{color-scheme:dark;--bg:#0b111c;--card:#121a29;--line:#223047;--fg:#e6edf7;--muted:#8fa3bf;--ok:#14805e;--warn:#b7791f;--err:#c53030}}
+:root{{color-scheme:dark;--bg:#0b111c;--card:#121a29;--line:#223047;--fg:#e6edf7;--muted:#8fa3bf;--ok:#14805e;--warn:#e09a2b;--err:#c53030}}
 *{{box-sizing:border-box}}
 body{{margin:0;padding:28px 32px;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,-apple-system,sans-serif}}
 header{{max-width:1180px;margin:0 auto 20px}}
@@ -171,7 +234,7 @@ h2{{margin:0;font-size:18px}}
 .cell{{display:inline-flex;align-items:center;justify-content:center;height:28px;border-radius:5px;font-size:11px;font-variant-numeric:tabular-nums;font-weight:600;color:#fff}}
 .legend .cell{{width:12px;height:12px;border-radius:3px}}
 .cell.ok{{background:var(--ok)}}
-.cell.warn{{background:#e09a2b;color:#0b111c}}
+.cell.warn{{background:var(--warn);color:#0b111c}}
 .cell.error{{background:var(--err)}}
 .cell.missing{{background:rgba(197,48,48,.2);border:1px dashed #fc8181;color:#feb2b2}}
 table{{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px}}
