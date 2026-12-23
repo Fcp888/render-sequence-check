@@ -134,7 +134,7 @@ body{{margin:0;padding:28px 32px;background:var(--bg);color:var(--fg);font:14px/
 header{{max-width:1180px;margin:0 auto 20px}}
 .kicker{{color:#63b3ed;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}}
 h1{{margin:6px 0 4px;font-size:26px}}
-.sub{{color:var(--muted);margin:0 0 16px;font-size:13px}}
+.sub{{color:var(--muted);margin:0 0 16px;font-size:13px;overflow-wrap:anywhere}}
 .kpis{{display:grid;grid-template-columns:repeat(4,minmax(130px,1fr));gap:12px;margin-bottom:20px}}
 .kpi{{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}}
 .kpi span{{display:block;font-size:12px;color:var(--muted)}}
@@ -167,11 +167,11 @@ h2{{margin:0;font-size:18px}}
 .ok-note{{margin:4px 0 12px;color:#9ae6b4}}
 .legend{{display:flex;flex-wrap:wrap;gap:16px;font-size:12px;color:var(--muted);margin-bottom:10px}}
 .legend span{{display:inline-flex;align-items:center;gap:6px}}
-.timeline{{display:grid;grid-template-columns:repeat(auto-fill,minmax(36px,1fr));gap:4px;margin-bottom:16px}}
+.timeline{{display:grid;grid-template-columns:repeat(auto-fill,minmax(48px,1fr));gap:4px;margin-bottom:16px}}
 .cell{{display:inline-flex;align-items:center;justify-content:center;height:28px;border-radius:5px;font-size:11px;font-variant-numeric:tabular-nums;font-weight:600;color:#fff}}
 .legend .cell{{width:12px;height:12px;border-radius:3px}}
 .cell.ok{{background:var(--ok)}}
-.cell.warn{{background:var(--warn)}}
+.cell.warn{{background:#e09a2b;color:#0b111c}}
 .cell.error{{background:var(--err)}}
 .cell.missing{{background:rgba(197,48,48,.2);border:1px dashed #fc8181;color:#feb2b2}}
 table{{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px}}
@@ -187,6 +187,11 @@ footer{{max-width:1180px;margin:18px auto 0;color:var(--muted);font-size:12px}}
   .kpis{{grid-template-columns:repeat(2,minmax(0,1fr))}}
   .card{{padding:12px;overflow-x:auto}}
   th,td{{padding:6px 4px}}
+}}
+@media print{{
+  body{{background:#fff;color:#111;padding:12px}}
+  .kpi,.card{{background:#fff;border-color:#ccc}}
+  .cell.missing{{background:#fee;color:#900}}
 }}
 </style>
 </head>

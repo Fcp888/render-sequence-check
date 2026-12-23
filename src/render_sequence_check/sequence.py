@@ -83,14 +83,15 @@ def scan_directory(
     unnumbered: list[str] = []
 
     for entry in sorted(root.iterdir(), key=lambda p: (p.name.casefold(), p.name)):
-        if not entry.is_file() or entry.suffix.lower() not in allowed:
+        if not entry.is_file() or entry.name.startswith("._") or entry.suffix.lower() not in allowed:
             continue
         parsed = _group_key(entry)
         if parsed is None:
             unnumbered.append(entry.name)
             continue
         prefix, num, digits = parsed
-        buckets[(str(root.name), prefix)].append((num, digits, entry))
+        import unicodedata
+        buckets[(str(root.name), unicodedata.normalize("NFC", prefix))].append((num, digits, entry))
 
     sequences: list[dict] = []
     total_errors = 0
@@ -298,13 +299,19 @@ def scan_directory(
             }
         )
 
+    import importlib.util
+    pillow_available = importlib.util.find_spec("PIL") is not None
+    if full_decode and not pillow_available:
+        import sys
+        print("warning: Pillow not installed; --decode skipped pixel decoding (header checks only).", file=sys.stderr)
     return {
         "directory": str(root),
         "sequence_count": len(sequences),
         "unnumbered_files": unnumbered,
         "error_count": total_errors,
         "warning_count": total_warnings,
-        "full_decode": full_decode,
+        "full_decode": full_decode and pillow_available,
+        "decode_requested": full_decode,
         "check_duplicates": check_duplicates,
         "sequences": sequences,
     }
