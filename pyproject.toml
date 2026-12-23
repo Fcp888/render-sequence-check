@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "render-sequence-check"
+version = "0.1.0"
+description = "Software-agnostic render frame sequence QA checker with visual HTML timeline and CI exit codes"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{name = "Fcp888"}]
+keywords = ["blender", "vfx", "render", "image-sequence", "qa", "png", "pipeline"]
+
+[project.scripts]
+render-sequence-check = "render_sequence_check.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
