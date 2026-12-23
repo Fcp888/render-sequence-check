@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from html import escape
 
 
@@ -40,31 +41,44 @@ def html_report(result: dict) -> str:
     def e(val: object) -> str:
         return escape(str(val), quote=True)
 
+    def match_attr(tags) -> str:
+        return f'data-match="{e(" ".join(sorted(tags)))}"'
+
     sections: list[str] = []
     for seq in result["sequences"]:
         prefix = seq["prefix"] or "(digits)"
+        # A frame may have both errors and warnings, regardless of its display color.
+        matches = defaultdict(set)
+        categories = set()
+        rows = []
+        for finding in seq["findings"]:
+            sev = finding["severity"]
+            tags = {sev}
+            if finding["code"] == "missing":
+                tags.add("missing")
+            matches[finding["frame"]].update(tags)
+            categories.update(tags)
+            where = finding["path"] or (f"frame {finding['frame']}" if finding["frame"] is not None else "sequence")
+            rows.append(
+                f'<tr {match_attr(tags)}><td><span class="badge {e(sev)}">{e(sev.upper())}</span></td>'
+                f'<td><code>{e(finding["code"])}</code></td>'
+                f'<td><code>{e(where)}</code></td>'
+                f'<td>{e(finding["detail"])}</td></tr>'
+            )
+
         cells = []
         for f in seq["frames"]:
-            cls = "missing" if f["status"] == "missing" else f["status"]
+            cls = f["status"]
             tip_parts = [f"Frame {f['frame']} ({cls.upper()})"]
             if f["issues"]:
                 tip_parts.append(", ".join(f["issues"]))
             for fi in f["files"]:
                 dim = f"{fi['width']}x{fi['height']}" if fi["width"] and fi["height"] else "?"
-                tip_parts.append(f"{fi['name']} · {dim} {fi['mode'] or ''} · {fi['bytes']:,} B")
+                meta = " · ".join(filter(None, (fi["mode"], fi.get("compression"), fi.get("layout"))))
+                tip_parts.append(f"{fi['name']} · {dim} {meta} · {fi['bytes']:,} B")
             tip = e(" | ".join(tip_parts))
-            cells.append(f'<span class="cell {cls}" title="{tip}">{f["frame"]}</span>')
-
-        rows = []
-        for finding in seq["findings"]:
-            sev = finding["severity"]
-            where = finding["path"] or (f"frame {finding['frame']}" if finding["frame"] is not None else "sequence")
-            rows.append(
-                f'<tr><td><span class="badge {e(sev)}">{e(sev.upper())}</span></td>'
-                f'<td><code>{e(finding["code"])}</code></td>'
-                f'<td><code>{e(where)}</code></td>'
-                f'<td>{e(finding["detail"])}</td></tr>'
-            )
+            attr = match_attr(matches.get(f["frame"], ()))
+            cells.append(f'<span class="cell {e(cls)}" {attr} title="{tip}">{e(f["frame"])}</span>')
 
         missing_html = (
             f'<p class="missing-note">Missing ranges: <strong>{e(", ".join(seq["missing_ranges"]))}</strong></p>'
@@ -78,7 +92,7 @@ def html_report(result: dict) -> str:
             else '<p class="ok-note">All checks passed for this sequence.</p>'
         )
         sections.append(
-            f'<section class="card">'
+            f'<section class="card" {match_attr(categories)}>'
             f'<div class="seq-head"><h2><code>{e(prefix)}</code> '
             f'<span class="range">[{seq["expected_start"]}–{seq["expected_end"]}]</span></h2>'
             f'<span class="meta">{seq["observed_count"]}/{seq["expected_count"]} frames · '
@@ -96,7 +110,16 @@ def html_report(result: dict) -> str:
             f'</section>'
         )
 
-    body = "\n".join(sections) if sections else '<section class="card"><p>No numbered image sequences found.</p></section>'
+    if sections:
+        body = """
+<input type="radio" name="filter" id="all" checked><label for="all">All frames</label>
+<input type="radio" name="filter" id="error"><label for="error">Errors</label>
+<input type="radio" name="filter" id="warn"><label for="warn">Warnings</label>
+<input type="radio" name="filter" id="missing"><label for="missing">Missing frames</label>
+<div class="results">
+""" + "\n".join(sections) + '<p class="empty">No matching findings.</p></div>'
+    else:
+        body = '<section class="card"><p>No numbered image sequences found.</p></section>'
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -119,14 +142,30 @@ h1{{margin:6px 0 4px;font-size:26px}}
 .kpi.err b{{color:#fc8181}}
 .kpi.warn b{{color:#f6e05e}}
 .kpi.ok b{{color:#68d391}}
-main{{max-width:1180px;margin:0 auto;display:flex;flex-direction:column;gap:18px}}
-.card{{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px}}
+main{{max-width:1180px;margin:0 auto;display:flex;flex-wrap:wrap;gap:8px}}
+input[type=radio]{{position:absolute;opacity:0;width:1px;height:1px}}
+label{{cursor:pointer;padding:6px 14px;border:1px solid var(--line);border-radius:20px;font-weight:600}}
+label:hover{{border-color:#63b3ed}}
+input:checked+label{{background:#90cdf4;color:#0b111c}}
+input:focus-visible+label{{outline:2px solid white;outline-offset:3px}}
+.results{{display:grid;grid-template-columns:minmax(0,1fr);gap:18px;width:100%;margin-top:8px}}
+#error:checked ~ .results [data-match]:not([data-match~="error"]),
+#warn:checked ~ .results [data-match]:not([data-match~="warn"]),
+#missing:checked ~ .results [data-match]:not([data-match~="missing"]),
+#warn:checked ~ .results .missing-note,
+input:not(#all):checked ~ .results .ok-note,
+#all:checked ~ .results .empty,
+#error:checked ~ .results .card[data-match~="error"] ~ .empty,
+#warn:checked ~ .results .card[data-match~="warn"] ~ .empty,
+#missing:checked ~ .results .card[data-match~="missing"] ~ .empty{{display:none}}
+.empty{{color:var(--muted)}}
+.card{{width:100%;overflow-wrap:anywhere;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px 20px}}
 .seq-head{{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:8px}}
 h2{{margin:0;font-size:18px}}
 .range,.meta{{color:var(--muted);font-size:13px}}
 .missing-note{{margin:4px 0 12px;color:#feb2b2;background:rgba(197,48,48,.16);border-left:3px solid #fc8181;padding:6px 10px;border-radius:4px}}
 .ok-note{{margin:4px 0 12px;color:#9ae6b4}}
-.legend{{display:flex;gap:16px;font-size:12px;color:var(--muted);margin-bottom:10px}}
+.legend{{display:flex;flex-wrap:wrap;gap:16px;font-size:12px;color:var(--muted);margin-bottom:10px}}
 .legend span{{display:inline-flex;align-items:center;gap:6px}}
 .timeline{{display:grid;grid-template-columns:repeat(auto-fill,minmax(36px,1fr));gap:4px;margin-bottom:16px}}
 .cell{{display:inline-flex;align-items:center;justify-content:center;height:28px;border-radius:5px;font-size:11px;font-variant-numeric:tabular-nums;font-weight:600;color:#fff}}
@@ -143,6 +182,12 @@ code{{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12.5p
 .badge.error{{background:rgba(252,129,129,.18);color:#feb2b2}}
 .badge.warn{{background:rgba(246,224,94,.16);color:#faf089}}
 footer{{max-width:1180px;margin:18px auto 0;color:var(--muted);font-size:12px}}
+@media(max-width:680px){{
+  body{{padding:16px}}
+  .kpis{{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  .card{{padding:12px;overflow-x:auto}}
+  th,td{{padding:6px 4px}}
+}}
 </style>
 </head>
 <body>

@@ -16,7 +16,7 @@ from .sequence import scan_directory, write_demo_sequence
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="render-sequence-check",
-        description="Read-only QA checker for numbered render frame sequences (PNG/JPEG/TIFF/WebP/BMP).",
+        description="Read-only QA checker for numbered render frames (OpenEXR/PNG/JPEG/TIFF/BigTIFF/WebP/BMP).",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -26,7 +26,7 @@ def _build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--start", type=int, help="Explicit expected first frame number")
     scan.add_argument("--end", type=int, help="Explicit expected last frame number")
     scan.add_argument("--ext", help="Comma-separated extensions, e.g. png,jpg")
-    scan.add_argument("--decode", action="store_true", help="Full pixel decode when Pillow is installed")
+    scan.add_argument("--decode", action="store_true", help="Decode pixels with Pillow if installed (EXR stays header-only)")
     scan.add_argument("--check-duplicates", action="store_true", help="Flag byte-identical consecutive frames")
     scan.add_argument("--tiny-ratio", type=float, default=0.10, help="Warn if size < ratio * median (default 0.10)")
     scan.add_argument("--report", type=Path, help="Write standalone offline HTML report (refuses overwrite)")

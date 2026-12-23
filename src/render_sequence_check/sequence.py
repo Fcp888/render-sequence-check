@@ -224,6 +224,8 @@ def scan_directory(
                         "width": info.width,
                         "height": info.height,
                         "mode": info.mode,
+                        "compression": info.compression,
+                        "layout": info.layout,
                         "bytes": info.size_bytes,
                         "ok": info.ok,
                         "error": info.error,

@@ -1,17 +1,172 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from io import StringIO
 import json
 from pathlib import Path
+import shutil
 import struct
-import tempfile
+import sys
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
+
+# Both unittest discovery modes should exercise this checkout without installation.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from render_sequence_check.cli import main
-from render_sequence_check.inspect_image import inspect_frame
+from render_sequence_check.inspect_image import _inspect_exr, _inspect_tiff, inspect_frame
 from render_sequence_check.report import html_report
 from render_sequence_check.sequence import compress_ranges, make_png, scan_directory, write_demo_sequence
+
+
+@contextmanager
+def fixture_dir():
+    # Inherit checkout permissions even under restricted Windows test runners.
+    root = Path(__file__).parent / f"fixtures-{uuid4().hex}"
+    root.mkdir()
+    try:
+        yield root
+    finally:
+        shutil.rmtree(root)
+
+
+def attribute(name, kind, payload):
+    return name + b"\0" + kind + b"\0" + struct.pack("<i", len(payload)) + payload
+
+
+def exr(channels=(b"B", b"G", b"R"), compression=3, flags=0):
+    record = struct.pack("<iB3xii", 1, 0, 1, 1)
+    chlist = b"".join(name + b"\0" + record for name in channels) + b"\0"
+    return (
+        b"\x76\x2f\x31\x01" + struct.pack("<I", 2 | flags)
+        + attribute(b"comments", b"string", b"unknown\0attribute")
+        + attribute(b"dataWindow", b"box2i", struct.pack("<4i", -4, 2, 35, 31))
+        + attribute(b"compression", b"compression", bytes([compression]))
+        + attribute(b"channels", b"chlist", chlist)
+        + b"\0"
+    )
+
+
+def bigtiff(endian, samples=3):
+    def pack(fmt, *values):
+        return struct.pack(endian + fmt, *values)
+
+    bom = b"II" if endian == "<" else b"MM"
+    bits = pack(f"{samples}H", *([16] * samples))
+    # 16-byte header + 8-byte count + four 20-byte entries + 8-byte next IFD.
+    slot = bits.ljust(8, b"\0") if len(bits) <= 8 else pack("Q", 112)
+    return (
+        bom + pack("HHHQQ", 43, 8, 0, 16, 4)
+        + pack("HHQQ", 256, 16, 1, 2**32 + 42)
+        + pack("HHQI4x", 257, 4, 1, 30)
+        + pack("HHQ", 258, 3, samples) + slot
+        + pack("HHQH6x", 277, 3, 1, samples)
+        + pack("Q", 0) + (bits if len(bits) > 8 else b"")
+    )
+
+
+class HeaderTests(unittest.TestCase):
+    def test_exr_scan_and_channel_comparison(self):
+        with fixture_dir() as root:
+            (root / "pass_01.EXR").write_bytes(exr())
+            (root / "pass_02.exr").write_bytes(exr((b"R", b"G", b"B"), 4))
+            (root / "pass_03.exr").write_bytes(exr((b"A", b"B", b"G", b"R")))
+            (root / "pass_04.exr").write_bytes(exr()[:-1])
+            seq = scan_directory(root, full_decode=True)["sequences"][0]
+            self.assertEqual(seq["majority_size"], "40x30")
+            self.assertEqual(seq["majority_mode"], "RGB HALF")
+            files = [f["files"][0] for f in seq["frames"]]
+            self.assertEqual([f["compression"] for f in files[:3]], ["ZIP", "PIZ", "ZIP"])
+            self.assertEqual(files[2]["mode"], "RGBA HALF")
+            self.assertEqual([(f["frame"], f["code"]) for f in seq["findings"]],
+                             [(3, "mode_mismatch"), (4, "corrupt")])
+            self.assertIn("truncated", files[3]["error"])
+
+    def test_exr_flags_and_multipart_terminators(self):
+        tiled = exr((b"layer." + b"x" * 32,), flags=0x600)
+        self.assertEqual(_inspect_exr(tiled, len(tiled)).layout, "tiled")
+        parts = exr(flags=0x1000) + exr((b"Z",))[8:] + b"\0"
+        info = _inspect_exr(parts, len(parts))
+        self.assertTrue(info.ok, info.error)
+        self.assertIn("multipart", info.layout)
+        self.assertEqual(info.mode, "RGB HALF")
+        for cut in (1, 2, 10):
+            self.assertFalse(_inspect_exr(parts[:-cut], len(parts) - cut).ok)
+
+    def test_exr_every_header_truncation(self):
+        data = exr()
+        for cut in range(len(data)):
+            with self.subTest(cut=cut):
+                info = _inspect_exr(data[:cut], cut)
+                self.assertFalse(info.ok)
+                self.assertIn("truncated", info.error)
+
+    def test_exr_invalid_fields(self):
+        data = exr()
+        invalid = [
+            b"bad!" + data[4:], data[:4] + b"\x03" + data[5:], exr(flags=0x2000),
+            exr(flags=0x1200), exr(compression=255), exr(()), exr((b"Z", b"Z")),
+            exr((b"a" * 32,)), data.replace(b"box2i", b"wrong"),
+            data.replace(struct.pack("<4i", -4, 2, 35, 31), struct.pack("<4i", 1, 1, 0, 2)),
+            data.replace(b"dataWindow", b"otherValue"),
+            data[:8] + b"x\0int\0\xff\xff\xff\xff" + data[8:],
+            data[:8] + attribute(b"channels", b"chlist", b"R\0short") + data[8:],
+            data[:-2] + b"Z\0",
+        ]
+        for idx, buf in enumerate(invalid):
+            with self.subTest(case=idx):
+                self.assertFalse(_inspect_exr(buf, len(buf)).ok)
+
+    def test_exr_mixed_channels_and_terminal_controls(self):
+        data = exr((b"Y", b"Z", b"\x1b[31m"))
+        data = data.replace(b"Z\0\x01", b"Z\0\x02")
+        info = _inspect_exr(data, len(data))
+        self.assertTrue(info.ok, info.error)
+        self.assertIn("Y HALF", info.mode)
+        self.assertIn("Z FLOAT", info.mode)
+        self.assertNotIn("\x1b", info.mode)
+
+    def test_bigtiff_endianness_inline_and_external_bits(self):
+        with fixture_dir() as root:
+            path = root / "shot_0001.tiff"
+            for endian in ("<", ">"):
+                for samples in (3, 4, 5):
+                    with self.subTest(endian=endian, samples=samples):
+                        path.write_bytes(bigtiff(endian, samples))
+                        info = inspect_frame(path)
+                        self.assertTrue(info.ok, info.error)
+                        self.assertEqual((info.fmt, info.width, info.height, info.mode),
+                                         ("tiff", 2**32 + 42, 30, f"CH{samples}x16"))
+
+    def test_bigtiff_bounds(self):
+        data = bigtiff("<", 5)
+        for cut in range(len(data)):
+            with self.subTest(cut=cut):
+                self.assertFalse(_inspect_tiff(data[:cut], cut).ok)
+        # Offset width, reserved, first IFD, entry count, value count, data offset, next IFD.
+        for pos, fmt, value in [(4, "H", 4), (6, "H", 1), (8, "Q", 0), (8, "Q", 2**32 + 16),
+                                (16, "Q", 2**63), (68, "Q", 2**63), (76, "Q", 2**32 + 112),
+                                (104, "Q", 2**63)]:
+            with self.subTest(pos=pos, value=value):
+                buf = bytearray(data)
+                struct.pack_into("<" + fmt, buf, pos, value)
+                self.assertFalse(_inspect_tiff(buf, len(buf)).ok)
+
+    def test_bigtiff_64_bit_strip_and_tile_bounds(self):
+        for offsets, lengths in ((273, 279), (324, 325)):
+            # Two LONG8 arrays after a six-entry IFD, then eight bytes of data.
+            data = (
+                bigtiff("<")[:16] + struct.pack("<Q", 6) + bigtiff("<")[24:104]
+                + struct.pack("<HHQQ", offsets, 16, 2, 152)
+                + struct.pack("<HHQQ", lengths, 16, 2, 168)
+                + struct.pack("<5Q", 0, 184, 188, 4, 4) + b"abcdefgh"
+            )
+            self.assertTrue(_inspect_tiff(data, len(data)).ok)
+            for pos in (160, 176):
+                buf = bytearray(data)
+                buf[pos + 4] = 1  # only the high 32 bits change
+                self.assertFalse(_inspect_tiff(buf, len(buf)).ok)
 
 
 class SequenceTests(unittest.TestCase):
@@ -20,8 +175,7 @@ class SequenceTests(unittest.TestCase):
         self.assertEqual(compress_ranges([1, 2, 3, 7, 9, 10, 11]), ["1-3", "7", "9-11"])
 
     def test_clean_sequence_passes_zero_exit(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+        with fixture_dir() as root:
             for i in range(1, 6):
                 (root / f"frame_{i:04d}.png").write_bytes(make_png(32, 24, (20, 40, 80), seed=i))
             buf = StringIO()
@@ -34,8 +188,7 @@ class SequenceTests(unittest.TestCase):
             self.assertEqual(payload["sequences"][0]["observed_count"], 5)
 
     def test_explicit_start_end_flags_missing_head_and_tail(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+        with fixture_dir() as root:
             for i in (3, 4):
                 (root / f"render.{i:04d}.png").write_bytes(make_png(16, 16, (10, 20, 30), seed=i))
             res = scan_directory(root, start=1, end=6)
@@ -44,8 +197,7 @@ class SequenceTests(unittest.TestCase):
             self.assertEqual(res["error_count"], 4)
 
     def test_detects_corrupt_crc_and_truncated_and_zero_byte(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+        with fixture_dir() as root:
             good = make_png(32, 32, (50, 60, 70), seed=1)
             (root / "shot_0001.png").write_bytes(good)
             # Zero-byte
@@ -63,8 +215,7 @@ class SequenceTests(unittest.TestCase):
             self.assertEqual(res["error_count"], 3)
 
     def test_detects_size_mode_padding_duplicate_and_identical_prev(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+        with fixture_dir() as root:
             base = make_png(32, 24, (10, 20, 30), seed=1)
             (root / "a_0001.png").write_bytes(base)
             (root / "a_0002.png").write_bytes(base)  # identical prev
@@ -80,8 +231,7 @@ class SequenceTests(unittest.TestCase):
             )
 
     def test_jpeg_tiff_webp_bmp_header_checks(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+        with fixture_dir() as root:
             # Minimal valid JPEG marker sequence (SOI + SOF0 [len=17] + SOS + EOI)
             sof0 = b"\xff\xc0" + struct.pack(">HBHHB", 17, 8, 24, 32, 3) + b"\x01\x11\x00\x02\x11\x01\x03\x11\x01"
             jpg = b"\xff\xd8" + sof0 + b"\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00\x00\xff\xd9"
@@ -128,9 +278,41 @@ class SequenceTests(unittest.TestCase):
             self.assertTrue(wi.ok)
             self.assertEqual((wi.width, wi.height, wi.mode), (64, 48, "RGBA"))
 
+    def test_report_filters_cells_rows_and_sequences(self):
+        with fixture_dir() as root:
+            (root / "a_01.exr").write_bytes(exr())
+            (root / "a_03.exr").write_bytes(exr())
+            (root / "a_3.exr").write_bytes(b"")
+            (root / "b_01.exr").write_bytes(exr())
+            html = html_report(scan_directory(root))
+            self.assertEqual(html.count('type="radio" name="filter"'), 4)
+            self.assertIn('id="all" checked', html)
+            for key, label in (("error", "Errors"), ("warn", "Warnings"), ("missing", "Missing frames")):
+                self.assertIn(f'<label for="{key}">{label}</label>', html)
+                self.assertIn(f'#{key}:checked ~ .results [data-match]:not([data-match~="{key}"])', html)
+            self.assertIn('class="card" data-match="error missing warn"', html)
+            self.assertIn('class="card" data-match=""', html)
+            self.assertIn('class="cell missing" data-match="error missing"', html)
+            self.assertIn('class="cell error" data-match="error warn"', html)
+            for tags in ("error", "error missing", "warn"):
+                self.assertIn(f'<tr data-match="{tags}">', html)
+            self.assertIn("No matching findings.", html)
+
+    def test_report_escapes_exr_channels_and_finding_text(self):
+        with fixture_dir() as root:
+            (root / "a_1.exr").write_bytes(exr())
+            (root / "a_2.exr").write_bytes(exr((b'"><script>&',)))
+            html = html_report(scan_directory(root))
+            self.assertIn("default-src 'none'", html)
+            self.assertNotIn("script-src", html)
+            self.assertNotRegex(html.lower(), r"<(script|link|img)\b|url\(")
+            self.assertIn("&quot;&gt;&lt;script&gt;&amp; HALF", html)
+            self.assertIn("ZIP · scanline", html)
+            self.assertIn("mode_mismatch", html)
+
     def test_demo_report_is_csp_safe_and_escapes_html(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "seq_demo"
+        with fixture_dir() as tmp:
+            root = tmp / "seq_demo"
             write_demo_sequence(root, 60)
             res = scan_directory(root)
             self.assertEqual(res["sequences"][0]["missing_ranges"], ["12-14"])
@@ -140,7 +322,7 @@ class SequenceTests(unittest.TestCase):
             self.assertIn("default-src 'none'", html)
             self.assertNotIn("<script>", html)
             self.assertIn("&lt;script&gt;", html)
-            out = Path(tmp) / "report.html"
+            out = tmp / "report.html"
             buf = StringIO()
             with patch("sys.stdout", buf):
                 code = main(["scan", str(root), "--report", str(out), "--no-color"])
