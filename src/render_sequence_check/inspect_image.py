@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 SUPPORTED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".webp", ".bmp", ".exr"}
+MAX_RASTER_BYTES = 128 * 1024 * 1024  # 128 MiB conservative guard against accidental OOM
 
 
 @dataclass(frozen=True)
@@ -58,14 +59,26 @@ def inspect_frame(path: Path, full_decode: bool = False) -> ImageInfo:
                 if ext == ".exr":
                     return _inspect_exr(data, size_bytes)
                 info = _inspect_tiff(data, size_bytes)
-        elif ext == ".png":
-            info = _inspect_png(path.read_bytes(), size_bytes)
-        elif ext in {".jpg", ".jpeg"}:
-            info = _inspect_jpeg(path.read_bytes(), size_bytes)
-        elif ext == ".webp":
-            info = _inspect_webp(path.read_bytes(), size_bytes)
-        elif ext == ".bmp":
-            info = _inspect_bmp(path.read_bytes(), size_bytes)
+        elif ext in {".png", ".jpg", ".jpeg", ".webp", ".bmp"}:
+            if size_bytes > MAX_RASTER_BYTES:
+                return ImageInfo(
+                    ext.lstrip("."),
+                    None,
+                    None,
+                    None,
+                    size_bytes,
+                    False,
+                    f"file too large for safe in-memory raster inspection ({size_bytes} bytes > {MAX_RASTER_BYTES} byte limit)",
+                )
+            data = path.read_bytes()
+            if ext == ".png":
+                info = _inspect_png(data, size_bytes)
+            elif ext in {".jpg", ".jpeg"}:
+                info = _inspect_jpeg(data, size_bytes)
+            elif ext == ".webp":
+                info = _inspect_webp(data, size_bytes)
+            else:
+                info = _inspect_bmp(data, size_bytes)
         else:
             return ImageInfo(ext.lstrip("."), None, None, None, size_bytes, False, f"unsupported format: {ext}")
     except (OSError, ValueError, OverflowError) as exc:

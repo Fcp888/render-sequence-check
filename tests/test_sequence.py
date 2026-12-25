@@ -168,6 +168,25 @@ class HeaderTests(unittest.TestCase):
                 buf[pos + 4] = 1  # only the high 32 bits change
                 self.assertFalse(_inspect_tiff(buf, len(buf)).ok)
 
+    def test_oversized_raster_is_rejected_before_read(self):
+        with fixture_dir() as root:
+            path = root / "huge_0001.png"
+            path.write_bytes(make_png(8, 8, (1, 2, 3)))
+            real_stat = path.stat()
+
+            class FakeStat:
+                st_size = 128 * 1024 * 1024 + 1
+                st_mode = real_stat.st_mode
+
+            def fake_read_bytes(self):
+                raise AssertionError("read_bytes should not be called for oversized raster")
+
+            with patch.object(Path, "stat", return_value=FakeStat()), patch.object(Path, "read_bytes", fake_read_bytes):
+                info = inspect_frame(path)
+            self.assertFalse(info.ok)
+            self.assertIn("too large", (info.error or "").lower())
+            self.assertEqual(info.size_bytes, 128 * 1024 * 1024 + 1)
+
 
 class SequenceTests(unittest.TestCase):
     def test_compress_ranges(self):
